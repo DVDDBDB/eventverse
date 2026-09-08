@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, Depends, Request
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional
 import re
@@ -275,6 +276,46 @@ async def google_auth(body: GoogleBody):
     return {"token": token, "user": _public_user(fresh)}
 
 
+@router.get("/auth/mobile-callback", response_class=HTMLResponse)
+async def mobile_google_callback():
+    """Bridge the web OAuth callback back into the installed Android app."""
+    return HTMLResponse(
+        """<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Returning to Eventra</title>
+</head>
+<body style="font-family:sans-serif;text-align:center;padding:48px">
+  <h2>Returning to Eventra…</h2>
+  <p id="status">Completing Google sign-in.</p>
+  <script>
+    (function () {
+      var query = new URLSearchParams(window.location.search);
+      var hash = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+      var sid = hash.get("session_id") || query.get("session_id");
+      var role = query.get("role") || "";
+      if (!sid) {
+        document.getElementById("status").textContent =
+          "Google sign-in did not return a session. Please close this page and try again.";
+        return;
+      }
+      var target = "eventra://auth?session_id=" + encodeURIComponent(sid);
+      if (role) target += "&role=" + encodeURIComponent(role);
+      window.location.replace(target);
+      setTimeout(function () {
+        document.getElementById("status").textContent =
+          "If Eventra did not open automatically, return to the app and try again.";
+      }, 1500);
+    }());
+  </script>
+</body>
+</html>""",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 MSG91_VERIFY_URL = "https://control.msg91.com/api/v5/widget/verifyAccessToken"
 MSG91_SEND_OTP_URL = "https://control.msg91.com/api/v5/otp"
 _MSG91_RL = {}
@@ -474,7 +515,7 @@ async def change_contact_verify(body: ChangeContactVerify, user=Depends(get_curr
     return {"message": f"Your {body.field} has been updated.", "value": new_val}
 
 
-# ---------------- Mobile OTP (passwordless) login — SIMULATED SMS ----------------
+# ---------------- Mobile OTP (passwordless) login ----------------
 class MobileReqBody(BaseModel):
     mobile: str
 
@@ -485,7 +526,10 @@ class MobileVerifyBody(BaseModel):
 
 
 def _norm_mobile(m: str) -> str:
-    return (m or "").strip().replace(" ", "")
+    digits = re.sub(r"\D", "", m or "")
+    if len(digits) == 10:
+        digits = "91" + digits
+    return "+" + digits if digits else ""
 
 
 @router.post("/auth/mobile/request")
@@ -493,7 +537,7 @@ async def mobile_login_request(body: MobileReqBody):
     mobile = _norm_mobile(body.mobile)
     if len(mobile) < 8:
         raise HTTPException(400, "Enter a valid mobile number (with country code, e.g. +91…).")
-    user = await db.users.find_one({"mobile": mobile})
+    user = await db.users.find_one({"mobile": {"$in": _norm_mobile_candidates(mobile)}})
     if not user:
         raise HTTPException(404, "No account is linked to this mobile number. Please sign up or use email login.")
     if user.get("status") == "blocked":
@@ -502,15 +546,17 @@ async def mobile_login_request(body: MobileReqBody):
     last = await db.otps.find_one({"identifier": mobile, "purpose": "mobile_login"}, sort=[("created_at", -1)])
     if last and now().timestamp() - last.get("last_sent_ts", 0) < cfg["otp"]["resend_cooldown_seconds"]:
         raise HTTPException(429, "Please wait a few seconds before requesting another code.")
-    code = await _issue_otp(mobile, "mobile_login", "sms", user.get("name"))
-    return {"message": "A one-time code was sent via SMS (simulated).", "dev_otp": code,
+    code = await _issue_otp(mobile, "mobile_login", "sms", user.get("name"), send=False)
+    if not await send_sms_otp(mobile, code):
+        raise HTTPException(503, "SMS delivery is unavailable. Please try again shortly or use email login.")
+    return {"message": "A one-time code was sent via SMS.",
             "cooldown": cfg["otp"]["resend_cooldown_seconds"]}
 
 
 @router.post("/auth/mobile/verify")
 async def mobile_login_verify(body: MobileVerifyBody):
     mobile = _norm_mobile(body.mobile)
-    user = await db.users.find_one({"mobile": mobile})
+    user = await db.users.find_one({"mobile": {"$in": _norm_mobile_candidates(mobile)}})
     if not user:
         raise HTTPException(404, "Account not found for this mobile number.")
     await _verify_otp(mobile, "mobile_login", body.otp)
@@ -535,7 +581,7 @@ async def mobile_signup(body: MobileSignupBody):
     mobile = _norm_mobile(body.mobile)
     if len(mobile) < 8:
         raise HTTPException(400, "Enter a valid mobile number including country code (e.g. +91…).")
-    if await db.users.find_one({"mobile": mobile}):
+    if await db.users.find_one({"mobile": {"$in": _norm_mobile_candidates(mobile)}}):
         raise HTTPException(400, "This mobile number is already registered. Please log in instead.")
     role = body.role if body.role in ("customer", "organizer") else "customer"
     name = (body.name or "").strip() or "Guest"
@@ -548,5 +594,7 @@ async def mobile_signup(body: MobileSignupBody):
             "created_at": now_iso(), "updated_at": now_iso()}
     await db.users.insert_one(user)
     await audit_log(user["id"], "auth.mobile_signup", "user", user["id"])
-    code = await _issue_otp(mobile, "mobile_login", "sms", name)
-    return {"message": "Account created. Enter the OTP sent to your mobile (simulated).", "dev_otp": code}
+    code = await _issue_otp(mobile, "mobile_login", "sms", name, send=False)
+    if not await send_sms_otp(mobile, code):
+        raise HTTPException(503, "Account created, but SMS delivery is unavailable. Please retry mobile login shortly.")
+    return {"message": "Account created. Enter the OTP sent to your mobile."}

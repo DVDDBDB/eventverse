@@ -1,0 +1,11 @@
+[Unit]
+Description=Check Eventra frontend for Android rebuild
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=3min
+AccuracySec=15s
+Persistent=true
+
+[Install]
+WantedBy=timers.target
