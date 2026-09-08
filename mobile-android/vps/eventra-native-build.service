@@ -1,0 +1,8 @@
+[Unit]
+Description=Build Eventra native Android artifacts after source changes
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/var/www/eventverse/app/mobile-android/vps/eventra-native-autobuild.sh
