@@ -34,6 +34,15 @@ anchor='<application'
 for line in reversed(perms):
     if line.strip() not in s:
         s=s.replace(anchor,line+'\n\n    '+anchor,1)
+
+deep_link = """        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="eventra" android:host="auth" />
+        </intent-filter>"""
+if 'android:scheme="eventra"' not in s:
+    s=s.replace('    </activity>', deep_link+'\n    </activity>',1)
 p.write_text(s)
 PY
 

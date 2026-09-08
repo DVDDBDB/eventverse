@@ -1,6 +1,10 @@
-import React from "react";
-import { BrowserRouter, Routes, Route, Navigate, useLocation } from "react-router-dom";
+import React, { useEffect, useRef } from "react";
+import { BrowserRouter, Routes, Route, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { Toaster } from "./components/ui/sonner";
+import { toast } from "sonner";
+import { Capacitor } from "@capacitor/core";
+import { App as CapacitorApp } from "@capacitor/app";
+import { Browser } from "@capacitor/browser";
 import { AuthProvider, useAuth } from "./context/AuthContext";
 import { SocialProvider } from "./context/SocialContext";
 import { PageLoader } from "./components/shared";
@@ -76,6 +80,43 @@ function RoleRoute({ role, children }) {
 
 function AppRouter() {
   const location = useLocation();
+  const navigate = useNavigate();
+  const { googleExchange } = useAuth();
+  const processingDeepLink = useRef(false);
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return undefined;
+
+    const finishGoogleLogin = async (rawUrl) => {
+      if (!rawUrl || !rawUrl.startsWith("eventra://auth") || processingDeepLink.current) return;
+      const callbackUrl = new URL(rawUrl);
+      const sessionId = callbackUrl.searchParams.get("session_id");
+      const role = callbackUrl.searchParams.get("role");
+      if (!sessionId) {
+        toast.error("Google sign-in did not return a valid session.");
+        return;
+      }
+      processingDeepLink.current = true;
+      try {
+        await Browser.close().catch(() => {});
+        const user = await googleExchange(sessionId, role);
+        navigate(homeFor(user.role), { replace: true });
+        toast.success("Logged in with Google!");
+      } catch (error) {
+        toast.error(error?.response?.data?.detail || "Google sign-in failed. Please try again.");
+      } finally {
+        processingDeepLink.current = false;
+      }
+    };
+
+    let listener;
+    CapacitorApp.addListener("appUrlOpen", ({ url }) => finishGoogleLogin(url))
+      .then((handle) => { listener = handle; });
+    CapacitorApp.getLaunchUrl().then((launch) => finishGoogleLogin(launch?.url));
+
+    return () => { if (listener) listener.remove(); };
+  }, [googleExchange, navigate]);
+
   if (location.hash?.includes("session_id=")) return <AuthCallback />;
 
   return (

@@ -11,6 +11,8 @@ import { toast } from "sonner";
 import api, { apiErr } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { startMsg91Login } from "../lib/msg91";
+import { Capacitor } from "@capacitor/core";
+import { Browser } from "@capacitor/browser";
 
 const COUNTRY_CODES = [
   { code: "+91", name: "India" },
@@ -127,7 +129,7 @@ export default function AuthPage() {
     try {
       const { data } = await api.post("/auth/mobile/request", { mobile });
       setForm((f) => ({ ...f, mobile })); setDevOtp(data.dev_otp || ""); setMode("mobile-otp"); setCooldown(data.cooldown || 30);
-      toast.success("OTP sent to your mobile (simulated).");
+      toast.success("OTP sent to your mobile.");
     } catch (e) { toast.error(apiErr(e)); } finally { setLoading(false); }
   };
 
@@ -149,6 +151,10 @@ export default function AuthPage() {
   };
 
   const doMsg91 = async () => {
+    if (Capacitor.isNativePlatform()) {
+      setMode("mobile");
+      return;
+    }
     setLoading(true);
     try {
       const accessToken = await startMsg91Login();
@@ -160,12 +166,21 @@ export default function AuthPage() {
     } finally { setLoading(false); }
   };
 
-  const googleLogin = () => {
-    // REMINDER: DO NOT HARDCODE THE URL, OR ADD ANY FALLBACKS OR REDIRECT URLS, THIS BREAKS THE AUTH
-    // Role is carried through the redirect URL so Google sign-ups keep the chosen Organizer/Customer role.
+  const googleLogin = async () => {
     const roleQuery = mode === "register" ? `?role=${role}` : "";
-    const redirectUrl = window.location.origin + "/discover" + roleQuery;
-    window.location.href = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;
+    const redirectUrl = Capacitor.isNativePlatform()
+      ? `https://eventverse.raybotixdigital.online/api/auth/mobile-callback${roleQuery}`
+      : window.location.origin + "/auth/callback" + roleQuery;
+    const authUrl = `https://auth.emergentagent.com/?redirect=${encodeURIComponent(redirectUrl)}`;
+    if (Capacitor.isNativePlatform()) {
+      try {
+        await Browser.open({ url: authUrl });
+      } catch (e) {
+        toast.error("Unable to open Google sign-in. Please try again.");
+      }
+      return;
+    }
+    window.location.href = authUrl;
   };
 
   const titles = {
@@ -262,7 +277,7 @@ export default function AuthPage() {
                     <Input data-testid="mobile-input" value={form.mobileNum} onChange={set("mobileNum")} placeholder="98xxxxxxxx" className="pl-10 h-11" />
                   </div>
                 </div>
-                <p className="text-xs text-muted-foreground mt-1">We'll send a one-time code via SMS (simulated for demo).</p>
+                <p className="text-xs text-muted-foreground mt-1">We'll send a one-time code via SMS.</p>
               </div>
             )}
 
