@@ -1,0 +1,8 @@
+[Unit]
+Description=Build Eventra Android app from the React frontend
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/var/www/eventverse/app/frontend/scripts/capacitor-autobuild.sh
